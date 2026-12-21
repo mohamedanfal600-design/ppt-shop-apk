@@ -1,36 +1,93 @@
-# This is a basic workflow to help you get started with Actions
+name: Build Shop Partner APK
 
-name: CI
-
-# Controls when the workflow will run
 on:
-  # Triggers the workflow on push or pull request events but only for the "main" branch
-  push:
-    branches: [ "main" ]
-  pull_request:
-    branches: [ "main" ]
-
-  # Allows you to run this workflow manually from the Actions tab
   workflow_dispatch:
+    inputs:
+      shop_id:
+        description: 'Shop ID'
+        required: true
+        type: string
+      shop_key:
+        description: 'Shop Access Key'
+        required: false
+        type: string
+        default: ''
+      shop_name:
+        description: 'Shop App Name'
+        required: true
+        type: string
+      package_suffix:
+        description: 'Unique lowercase suffix'
+        required: true
+        type: string
+      version_name:
+        description: 'Version Name'
+        required: false
+        type: string
+        default: '1.0.0'
+      version_code:
+        description: 'Version Code'
+        required: false
+        type: string
+        default: '1'
+      fcm_topic:
+        description: 'Per-Shop FCM Topic'
+        required: false
+        type: string
+        default: ''
 
-# A workflow run is made up of one or more jobs that can run sequentially or in parallel
 jobs:
-  # This workflow contains a single job called "build"
-  build:
-    # The type of runner that the job will run on
+  build-apk:
     runs-on: ubuntu-latest
-
-    # Steps represent a sequence of tasks that will be executed as part of the job
     steps:
-      # Checks-out your repository under $GITHUB_WORKSPACE, so your job can access it
-      - uses: actions/checkout@v4
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
-      # Runs a single command using the runners shell
-      - name: Run a one-line script
-        run: echo Hello, world!
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
 
-      # Runs a set of commands using the runners shell
-      - name: Run a multi-line script
+      - name: Inject Shop Config & Screen-Off FCM Topic
         run: |
-          echo Add other actions to build,
-          echo test, and deploy your project.
+          SHOP_ID="${{ inputs.shop_id }}"
+          SHOP_KEY="${{ inputs.shop_key }}"
+          SHOP_NAME="${{ inputs.shop_name }}"
+          SUFFIX="${{ inputs.package_suffix }}"
+          VER_NAME="${{ inputs.version_name }}"
+          VER_CODE="${{ inputs.version_code }}"
+          TOPIC="${{ inputs.fcm_topic }}"
+          if [ -z "$TOPIC" ]; then
+            TOPIC="shop_$(echo "$SHOP_ID" | tr -c 'a-zA-Z0-9_-' '_')"
+          fi
+          if [ -n "$SHOP_KEY" ]; then
+            SHOP_URL="https://anfalapps.in/hotel/shop.html?shop=${SHOP_ID}&key=${SHOP_KEY}"
+          else
+            SHOP_URL="https://anfalapps.in/hotel/shop.html?shop=${SHOP_ID}"
+          fi
+
+          if [ -f "app/build.gradle" ]; then
+            sed -i "s|applicationId \"com.pptfoodzone.app\"|applicationId \"com.pptfoodzone.partner.${SUFFIX}\"|g" app/build.gradle
+            sed -i "s|versionCode [0-9]*|versionCode ${VER_CODE}|g" app/build.gradle
+            sed -i "s|versionName \"[^\"]*\"|versionName \"${VER_NAME}\"|g" app/build.gradle
+          fi
+          if [ -f "app/src/main/AndroidManifest.xml" ]; then
+            sed -i "s|android:label=\"Ppt food Zone\"|android:label=\"${SHOP_NAME}\"|g" app/src/main/AndroidManifest.xml
+          fi
+          if [ -f "app/src/main/java/com/pptfoodzone/app/MainActivity.kt" ]; then
+            sed -i "s|https://anfalapps.in/hotel/|${SHOP_URL}|g" app/src/main/java/com/pptfoodzone/app/MainActivity.kt
+            sed -i "s|SHOP_FCM_TOPIC_PLACEHOLDER|${TOPIC}|g" app/src/main/java/com/pptfoodzone/app/MainActivity.kt
+          fi
+
+      - name: Build Debug APK
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug
+
+      - name: Upload Separate Shop APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: ppt-partner-${{ inputs.shop_id }}-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 30
